@@ -5,6 +5,9 @@ import argparse
 import asyncio
 import base64
 import logging
+import os
+from threading import Lock
+from sensevoice import SenseVoice
 import time
 from functools import partial
 from pathlib import Path
@@ -36,25 +39,42 @@ MIN_CHUNK_RMS = 0.003
 
 END_TOKEN = 50257
 SOT_TOKEN = 50258
-TASK_FOR_EN = 50259
-TASK_FOR_ZH = 50260
+# Whisper multilingual tokenizer order, starting immediately after SOT.
+LANGUAGES = "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su".split()
 NO_TIMESTAMPS = 50363
 TRANSCRIBE = 50359
-TIMESTAMP_BEGIN = 50364
+
+
+class SpeechService:
+    def __init__(self, model, language):
+        self.model = model
+        self.language = language
+        self.lock = Lock()
+        if language not in model.languages:
+            raise ValueError(f"Unsupported {model.name} language: {language}")
+
+    def transcribe_pcm(self, pcm_bytes, rate, width, channels, language):
+        audio = pcm_to_float32_mono_16k(pcm_bytes, rate, width, channels)
+        if not audio.size:
+            return ""
+        chunks = split_audio(condition_audio(audio))
+        with self.lock:
+            return merge_transcripts([text for chunk in chunks
+                                      if (text := self.model.transcribe_audio(chunk, language))])
 
 
 class WhisperRKNN:
-    def __init__(self, model_dir: str, language: str = "en"):
-        self.model_dir = Path(model_dir)
-        self.language = language
-        self.task_code = TASK_FOR_ZH if language == "zh" else TASK_FOR_EN
+    name = "whisper-rknn"
+    languages = LANGUAGES
 
+    def __init__(self, model_dir):
+        self.model_dir = Path(model_dir)
         if not self.model_dir.is_dir():
             raise FileNotFoundError(f"Model directory does not exist: {self.model_dir}")
 
         self.encoder_path, self.decoder_path = self._find_models()
 
-        vocab_path = self.model_dir / ("vocab_zh.txt" if language == "zh" else "vocab_en.txt")
+        vocab_path = self.model_dir / "vocab_zh.txt"
         mel_filters_path = self.model_dir / "mel_80_filters.txt"
         self.vocab = read_vocab(vocab_path)
         self.mel_filters = np.loadtxt(mel_filters_path, dtype=np.float32).reshape((N_MELS, N_FFT // 2 + 1))
@@ -73,38 +93,34 @@ class WhisperRKNN:
             raise FileNotFoundError(f"Need encoder*.rknn and decoder*.rknn in model dir: {self.model_dir}")
         return encoder, decoder
 
-    def _load_rknn(self, path: Path):
+    @staticmethod
+    def _load_rknn(path: Path):
         rknn = RKNNLite()
         ret = rknn.load_rknn(str(path))
         if ret != 0:
             raise RuntimeError(f"load_rknn failed: {path}, ret={ret}")
 
-        ret = rknn.init_runtime(core_mask=RKNNLite.NPU_CORE_AUTO)
+        default = "NPU_CORE_0_1_2" if os.getenv("SOC") == "rk3588" else "NPU_CORE_0_1"
+        ret = rknn.init_runtime(core_mask=getattr(RKNNLite, os.getenv("NPU_CORES") or default))
         if ret != 0:
             raise RuntimeError(f"init_runtime failed: {path}, ret={ret}")
 
         return rknn
 
-    def transcribe_pcm(self, pcm_bytes: bytes, rate: int, width: int, channels: int) -> str:
-        audio = pcm_to_float32_mono_16k(pcm_bytes, rate, width, channels)
-        if audio.size == 0:
-            return ""
+    def transcribe_audio(self, audio, language):
+        # Give short commands onset context without dropping any speech.
+        if audio.size > (CHUNK_LENGTH - 1.25) * SAMPLE_RATE:
+            return self._decode(audio, language)
+        padded = np.pad(audio, (SAMPLE_RATE // 4, SAMPLE_RATE))
+        first, retry = (padded, audio) if language in ("en", "fr") else (audio, padded)
+        return self._decode(first, language) or self._decode(retry, language)
 
-        audio = condition_audio(audio)
-        transcripts = []
-        for chunk in split_audio(audio):
-            text = self.transcribe_audio(chunk)
-            if text:
-                transcripts.append(text)
-
-        return merge_transcripts(transcripts)
-
-    def transcribe_audio(self, audio: np.ndarray) -> str:
+    def _decode(self, audio, language):
         mel = log_mel_spectrogram(audio, self.mel_filters)
         x_mel = pad_or_trim_mel(mel)[None, ...].astype(np.float32)
 
         out_encoder = self.encoder.inference(inputs=[x_mel], data_format="nchw")[0]
-        text = run_decoder(self.decoder, out_encoder, self.vocab, self.task_code)
+        text = run_decoder(self.decoder, out_encoder, self.vocab, SOT_TOKEN + 1 + LANGUAGES.index(language))
 
         return text.strip()
 
@@ -113,10 +129,11 @@ class WhisperRKNN:
         self.decoder.release()
 
 
-class RknpuWhisperEventHandler(AsyncEventHandler):
-    def __init__(self, reader, writer, model: WhisperRKNN):
+class SpeechEventHandler(AsyncEventHandler):
+    def __init__(self, reader, writer, service: SpeechService):
         super().__init__(reader, writer)
-        self.model = model
+        self.service = service
+        self.language = service.language
         self.audio = bytearray()
         self.rate = SAMPLE_RATE
         self.width = 2
@@ -128,25 +145,25 @@ class RknpuWhisperEventHandler(AsyncEventHandler):
                 Info(
                     asr=[
                         AsrProgram(
-                            name="rknpu-whisper",
-                            description="Whisper RKNN/RKNPU Wyoming STT",
+                            name=f"rknpu-{self.service.model.name}",
+                            description="Rockchip Wyoming STT",
                             version=None,
                             attribution=Attribution(
-                                name="Rockchip RKNN Whisper",
+                                name="Rockchip RKNN",
                                 url="https://github.com/airockchip/rknn_model_zoo",
                             ),
                             installed=True,
                             models=[
                                 AsrModel(
-                                    name="whisper-rknn",
-                                    description="Whisper RKNN encoder/decoder",
+                                    name=self.service.model.name,
+                                    description=self.service.model.name,
                                     version=None,
                                     attribution=Attribution(
-                                        name="Rockchip RKNN Whisper",
+                                        name="Rockchip RKNN",
                                         url="https://github.com/airockchip/rknn_model_zoo",
                                     ),
                                     installed=True,
-                                    languages=["en", "zh"],
+                                    languages=[lang for lang in self.service.model.languages if lang != "auto"],
                                 )
                             ],
                         )
@@ -156,6 +173,12 @@ class RknpuWhisperEventHandler(AsyncEventHandler):
             return True
 
         if Transcribe.is_type(event.type):
+            requested = Transcribe.from_event(event).language or self.service.language
+            lang = requested.lower().replace("_", "-").split("-")[0]
+            if lang not in self.service.model.languages:
+                _LOGGER.warning("Unsupported language %s, using %s", lang, self.service.language)
+                lang = self.service.language
+            self.language = lang
             self.audio.clear()
             return True
 
@@ -192,11 +215,12 @@ class RknpuWhisperEventHandler(AsyncEventHandler):
             start_time = time.perf_counter()
             try:
                 text = await asyncio.to_thread(
-                    self.model.transcribe_pcm,
+                    self.service.transcribe_pcm,
                     bytes(self.audio),
                     self.rate,
                     self.width,
                     self.channels,
+                    self.language,
                 )
             except Exception:
                 _LOGGER.exception("Transcription failed")
@@ -281,16 +305,9 @@ def log_mel_spectrogram(audio: np.ndarray, mel_filters: np.ndarray) -> np.ndarra
     frame_count = 1 + (len(padded) - N_FFT) // HOP_LENGTH
     window = hann(N_FFT, sym=False).astype(np.float32)
 
-    magnitudes = np.empty((N_FFT // 2 + 1, max(frame_count - 1, 1)), dtype=np.float32)
-
-    for i in range(frame_count):
-        if i >= magnitudes.shape[1]:
-            break
-
-        start = i * HOP_LENGTH
-        frame = padded[start : start + N_FFT] * window
-        spectrum = np.fft.rfft(frame, n=N_FFT)
-        magnitudes[:, i] = np.abs(spectrum).astype(np.float32) ** 2
+    frames = np.lib.stride_tricks.sliding_window_view(padded, N_FFT)[::HOP_LENGTH]
+    spectrum = np.fft.rfft(frames[:max(frame_count - 1, 1)] * window)
+    magnitudes = np.abs(spectrum).astype(np.float32).T ** 2
 
     mel_spec = mel_filters @ magnitudes
     log_spec = np.log10(np.clip(mel_spec, 1e-10, None))
@@ -337,34 +354,28 @@ def audio_rms(audio: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(audio))))
 
 
-def read_vocab(vocab_path: Path) -> dict[str, str]:
+def read_vocab(vocab_path: Path) -> dict[int, bytes]:
     vocab = {}
-
-    with vocab_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            parts = line.rstrip("\n").split(" ", 1)
-            if len(parts) == 1:
-                vocab[parts[0]] = ""
-            else:
-                vocab[parts[0]] = parts[1]
-
+    for line in vocab_path.read_text().splitlines():
+        token, _, encoded = line.partition(" ")
+        if int(token) < END_TOKEN:
+            vocab[int(token)] = b" " if encoded == "=" else base64.b64decode(encoded + "===")
     return vocab
 
 
 def run_decoder(
     decoder_model,
     out_encoder: np.ndarray,
-    vocab: dict[str, str],
+    vocab: dict[int, bytes],
     task_code: int,
     max_decode_steps: int = 224,
 ) -> str:
     tokens = [SOT_TOKEN, task_code, TRANSCRIBE, NO_TIMESTAMPS]
     context_length = 12
-    tokens_str = ""
+    output = bytearray()
     pop_id = context_length
 
     tokens = tokens * int(context_length / 4)
-    next_token = SOT_TOKEN
 
     for _ in range(max_decode_steps):
         out_decoder = decoder_model.inference(
@@ -376,46 +387,25 @@ def run_decoder(
         )[0]
 
         next_token = select_next_token(out_decoder[0, -1])
-        tokens.append(next_token)
 
         if next_token == END_TOKEN:
-            tokens.pop(-1)
             break
 
-        if next_token >= TIMESTAMP_BEGIN:
-            tokens.pop(-1)
-            continue
+        tokens.append(next_token)
 
         if pop_id > 4:
             pop_id -= 1
 
         tokens.pop(pop_id)
-        tokens_str += vocab.get(str(next_token), "")
+        output.extend(vocab[next_token])
     else:
         _LOGGER.warning("Decoder stopped after max_decode_steps=%s without end token", max_decode_steps)
 
-    result = tokens_str.replace("\u0120", " ").replace("<|endoftext|>", "").replace("\n", "")
-
-    if task_code == TASK_FOR_ZH:
-        result = base64_decode(result)
-
-    return result.strip()
+    return output.decode("utf-8", errors="replace").strip()
 
 
 def select_next_token(logits: np.ndarray) -> int:
-    next_token = int(np.argmax(logits))
-    if next_token < TIMESTAMP_BEGIN:
-        return next_token
-
-    masked_logits = np.array(logits, copy=True)
-    if TIMESTAMP_BEGIN < masked_logits.size:
-        masked_logits[TIMESTAMP_BEGIN:] = -np.inf
-
-    for token in (SOT_TOKEN, TASK_FOR_EN, TASK_FOR_ZH, TRANSCRIBE, NO_TIMESTAMPS):
-        if token < masked_logits.size:
-            masked_logits[token] = -np.inf
-
-    return int(np.argmax(masked_logits))
+    return int(np.argmax(logits[:END_TOKEN + 1]))
 
 
 def merge_transcripts(transcripts: list[str]) -> str:
@@ -447,32 +437,25 @@ def merge_two_transcripts(left: str, right: str, max_overlap_chars: int = 80) ->
     return left + separator + right
 
 
-def base64_decode(encoded_string: str) -> str:
-    if not encoded_string:
-        return ""
-
-    padded = encoded_string + ("=" * (-len(encoded_string) % 4))
-    try:
-        return base64.b64decode(padded).decode("utf-8", errors="replace")
-    except Exception:
-        _LOGGER.warning("Failed to decode zh base64 transcript", exc_info=True)
-        return encoded_string
-
-
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--uri", default="tcp://0.0.0.0:10300")
     parser.add_argument("--model-dir", default=str(DEFAULT_MODEL_DIR))
-    parser.add_argument("--language", default="en", choices=["en", "zh"])
+    parser.add_argument("--language", default=os.getenv("STT_LANGUAGE", "en"))
     args = parser.parse_args()
 
-    model = WhisperRKNN(args.model_dir, args.language)
+    directory = Path(args.model_dir)
+    if (directory / "embedding.npy").exists():
+        model = SenseVoice(directory, WhisperRKNN._load_rknn)
+    else:
+        model = WhisperRKNN(directory)
+    service = SpeechService(model, args.language)
     server = AsyncServer.from_uri(args.uri)
 
-    _LOGGER.info("Starting Wyoming RKNN Whisper server on %s", args.uri)
+    _LOGGER.info("Starting Wyoming %s server on %s", model.name, args.uri)
 
     try:
-        await server.run(partial(RknpuWhisperEventHandler, model=model))
+        await server.run(partial(SpeechEventHandler, service=service))
     finally:
         model.close()
 

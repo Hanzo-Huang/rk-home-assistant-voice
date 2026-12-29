@@ -6,4 +6,6 @@
 .codex/
 dist/
 homeassistant/
-piper/
+piper/*
+!piper/models.json
+wake-models/

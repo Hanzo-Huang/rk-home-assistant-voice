@@ -1,9 +1,1 @@
-# Whisper model files
-
-GitHub Actions downloads the RK3576 Whisper release archive into this directory before building. Do not commit these model assets:
-
-- `whisper_encoder_base_20s.rknn`
-- `whisper_decoder_base_20s.rknn`
-- `mel_80_filters.txt`
-- `vocab_en.txt`
-- `vocab_zh.txt`
+The [downloader](../../runtime/download_model.py) installs Whisper Base or SenseVoice Small for the selected SoC into /app/model. Keep model files out of Git. Whisper uses vocab_zh.txt for every language because it contains the multilingual byte vocabulary.

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import io
+from collections import OrderedDict
+from threading import Lock
+from mms import MmsVoice
 import json
 import logging
 import math
 import os
 import time
-import wave
 from functools import partial
 from pathlib import Path
 from typing import Optional
@@ -63,7 +64,10 @@ class PiperVoiceRKNN(PiperVoice):
         encoder_path, decoder_path, config_path = find_model_files(model_dir)
 
         providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
-        encoder_session = onnxruntime.InferenceSession(str(encoder_path), providers=providers)
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 2
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        encoder_session = onnxruntime.InferenceSession(str(encoder_path), options, providers=providers)
 
         decoder_rknn = RKNNLite()
         ret = decoder_rknn.load_rknn(str(decoder_path))
@@ -73,6 +77,9 @@ class PiperVoiceRKNN(PiperVoice):
         ret = decoder_rknn.init_runtime(core_mask=RKNNLite.NPU_CORE_AUTO)
         if ret != 0:
             raise RuntimeError(f"init_runtime failed: {decoder_path}, ret={ret}")
+
+        if (model_dir / "runtime.json").exists():
+            return MmsVoice(model_dir, encoder_session, decoder_rknn)
 
         with config_path.open("r", encoding="utf-8") as config_file:
             config_dict = json.load(config_file)
@@ -150,6 +157,9 @@ class PiperVoiceRKNN(PiperVoice):
             return audio, None
 
         return audio
+
+    def pcm(self, text, config):
+        return b"".join(chunk.audio_int16_bytes for chunk in self.synthesize(text, syn_config=config))
 
     def close(self) -> None:
         self.decoder_rknn.release()
@@ -240,15 +250,10 @@ class RknpuPiperEventHandler(AsyncEventHandler):
         _LOGGER.info("Synthesizing text: %s", text)
         syn_config = self._make_synthesis_config(synthesize)
         synth_start_time = time.perf_counter()
-        wav_bytes = await asyncio.to_thread(synthesize_wav_bytes, self.voice, text, syn_config)
+        audio_bytes = await asyncio.to_thread(self.voice.render, text, syn_config)
         synth_elapsed_ms = (time.perf_counter() - synth_start_time) * 1000
-
-        with wave.open(io.BytesIO(wav_bytes), "rb") as wav_file:
-            rate = wav_file.getframerate()
-            width = wav_file.getsampwidth()
-            channels = wav_file.getnchannels()
-            audio_seconds = wav_file.getnframes() / max(1, rate)
-            audio_bytes = wav_file.readframes(wav_file.getnframes())
+        rate, width, channels = self.voice.config.sample_rate, 2, 1
+        audio_seconds = len(audio_bytes) / (width * rate)
 
         stream_start_time = time.perf_counter()
         await self.write_event(AudioStart(rate=rate, width=width, channels=channels).event())
@@ -305,7 +310,10 @@ def find_model_files(model_dir: Path) -> tuple[Path, Path, Path]:
         raise FileNotFoundError(f"Model directory does not exist: {model_dir}")
 
     encoder = next(iter(sorted(model_dir.glob("*.onnx"))), None)
-    decoder = next(iter(sorted(model_dir.glob("*.rknn"))), None)
+    decoders = list(model_dir.glob("*.rknn"))
+    if len(decoders) > 1:
+        raise ValueError("Install only the decoder for the target SoC")
+    decoder = next(iter(decoders), None)
     config = model_dir / "config.json"
 
     if encoder is None:
@@ -380,12 +388,28 @@ def trim_decoder_output(audio: np.ndarray, real_size: int, chunk_size: int) -> n
     return trimmed.reshape(new_shape)
 
 
-def synthesize_wav_bytes(voice: PiperVoiceRKNN, text: str, syn_config: SynthesisConfig) -> bytes:
-    output = io.BytesIO()
-    with wave.open(output, "wb") as wav_file:
-        voice.synthesize_wav(text, wav_file, syn_config=syn_config)
+class Renderer:
+    """Serialize access to one NPU and cache short repeated responses in memory."""
 
-    return output.getvalue()
+    def __init__(self, voice, capacity):
+        self.voice = voice
+        self.config = voice.config
+        self.capacity = capacity
+        self.cache = OrderedDict()
+        self.lock = Lock()
+
+    def render(self, text, config):
+        key = (text, config.speaker_id, config.length_scale, config.noise_scale, config.noise_w_scale)
+        with self.lock:
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                return self.cache[key]
+            pcm = self.voice.pcm(text, config)
+            if self.capacity > 0 and 0 < len(pcm) <= 256 * 1024 and len(text) <= 512:
+                self.cache[key] = pcm
+                if len(self.cache) > self.capacity:
+                    self.cache.popitem(last=False)
+            return pcm
 
 
 def normalize_text(text: str, auto_punctuation: str) -> str:
@@ -406,20 +430,23 @@ def build_info(voice: PiperVoiceRKNN, voice_name: str, model_dir: Path, no_strea
     if speaker_id_map:
         speakers = [TtsVoiceSpeaker(name=speaker) for speaker in speaker_id_map]
 
+    mms = isinstance(voice, MmsVoice)
+    source = voice.meta["source_model"] if mms else "rhasspy/piper"
+    attribution = Attribution(name=source, url=("https://huggingface.co/" if mms else "https://github.com/") + source)
     return Info(
         tts=[
             TtsProgram(
-                name="rknpu-piper",
-                description="Piper TTS with ONNX encoder and RKNN/RKNPU decoder",
+                name="rknpu-mms" if mms else "rknpu-piper",
+                description="TTS with ONNX encoder and RKNN/RKNPU decoder",
                 version=None,
-                attribution=Attribution(name="rhasspy/piper", url="https://github.com/rhasspy/piper"),
+                attribution=attribution,
                 installed=True,
                 voices=[
                     TtsVoice(
                         name=voice_name,
                         description=f"{voice_name} ({model_dir})",
                         version=None,
-                        attribution=Attribution(name="rhasspy/piper", url="https://github.com/rhasspy/piper"),
+                        attribution=attribution,
                         installed=True,
                         languages=[language],
                         speakers=speakers,
@@ -451,13 +478,13 @@ async def main() -> None:
     info = build_info(voice, args.voice, model_dir, args.no_streaming)
     server = AsyncServer.from_uri(args.uri)
 
-    _LOGGER.info("Starting Wyoming RKNN Piper server on %s", args.uri)
+    _LOGGER.info("Starting Wyoming RKNN TTS server on %s", args.uri)
 
     try:
         await server.run(
             partial(
                 RknpuPiperEventHandler,
-                voice=voice,
+                voice=Renderer(voice, int(os.getenv("TTS_CACHE_SIZE", "16"))),
                 info=info,
                 samples_per_chunk=args.samples_per_chunk,
                 auto_punctuation=args.auto_punctuation,

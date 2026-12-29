@@ -32,8 +32,6 @@ concurrency:
   group: build-piper-${{ github.ref }}-${{ inputs.voice || 'all' }}
   cancel-in-progress: true
 
-env:
-  PIPER_IMAGE: ghcr.io/hanzo-huang/wyoming-piper-rk3576
 
 jobs:
   piper-models:
@@ -49,7 +47,8 @@ jobs:
           SELECTED_VOICE: ${{ inputs.voice || 'all' }}
         run: |
           models=$(jq -c --arg voice "$SELECTED_VOICE" \
-            'if $voice == "all" then . else map(select(.tag == $voice)) end' \
+            '[.[] | select(.publish != false) | . as $v | $v.boards[] as $soc | $v + {soc: $soc}]
+             | if $voice == "all" then . else map(select(.tag == $voice)) end' \
             piper/models.json)
           if ! jq -e 'length > 0' <<< "$models" > /dev/null; then
             echo "::error::Unknown Piper voice tag: $SELECTED_VOICE. Choose a tag from piper/models.json or use all."
@@ -58,7 +57,7 @@ jobs:
           echo "models=$models" >> "$GITHUB_OUTPUT"
 
   piper:
-    name: Build Piper (${{ matrix.model.voice }})
+    name: Build Piper ${{ matrix.model.soc }} (${{ matrix.model.voice }})
     needs: piper-models
     runs-on: ubuntu-latest
     strategy:
@@ -87,10 +86,11 @@ jobs:
         id: piper-meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.PIPER_IMAGE }}
+          images: ghcr.io/hanzo-huang/wyoming-piper-${{ matrix.model.soc }}
           flavor: |
             latest=false
           tags: |
+            type=raw,value=${{ matrix.model.voice }},enable={{is_default_branch}}
             type=raw,value=${{ matrix.model.tag }},enable={{is_default_branch}}
             type=raw,value=latest,enable=${{ matrix.model.default && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
             type=ref,event=branch,suffix=-${{ matrix.model.tag }}
@@ -108,11 +108,11 @@ jobs:
           platforms: linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
-            PIPER_MODEL_URL=${{ matrix.model.url }}
+            SOC=${{ matrix.model.soc }}
             PIPER_VOICE=${{ matrix.model.voice }}
           tags: ${{ steps.piper-meta.outputs.tags }}
           labels: ${{ steps.piper-meta.outputs.labels }}
-          cache-from: type=gha,scope=piper-${{ matrix.model.tag }}
-          cache-to: type=gha,mode=max,scope=piper-${{ matrix.model.tag }}
+          cache-from: type=gha,scope=piper-${{ matrix.model.soc }}-${{ matrix.model.tag }}
+          cache-to: type=gha,mode=max,scope=piper-${{ matrix.model.soc }}-${{ matrix.model.tag }}
           provenance: true
           sbom: true

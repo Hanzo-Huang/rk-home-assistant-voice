@@ -28,3 +28,4 @@ piper/model/*
 !piper/model/README.md
 whisper/model/*
 !whisper/model/README.md
+wake-models/

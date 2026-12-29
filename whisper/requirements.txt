@@ -1,3 +1,5 @@
 wyoming
 numpy
 scipy
+kaldi-native-fbank
+sentencepiece

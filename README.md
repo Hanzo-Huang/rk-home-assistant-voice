@@ -1,92 +1,70 @@
-# Home Assistant Voice on RK3576
+# Home Assistant Voice on RK3576 and RK3588
 
-A local voice stack for running Home Assistant Assist on a Rockchip RK3576 board.
+Run Home Assistant Assist locally using Wyoming speech recognition, synthesis and wake-word detection. Whisper Base and SenseVoice Small use the Rockchip NPU. Piper and MMS use a CPU ONNX encoder and an NPU decoder. The stack also includes a Qwen2.5 1.5B RKLLM server on port 8001.
 
-This project packages the pieces Home Assistant needs for a private, local voice assistant:
+## Start the stack
 
-- Speech-to-text with Whisper through the Wyoming protocol
-- Text-to-speech with Piper through the Wyoming protocol
-- Wake-word detection with openWakeWord
-- Local conversation handling with Qwen 2.5 1.5B through an OpenAI-compatible RKLLM API
-
-Whisper, Piper, and the LLM run on the RK3576 NPU. The Docker images are published for Linux ARM64, so normal users can pull and run them without building the models locally.
-
-## What You Need
-
-- A Rockchip RK3576 board running Linux ARM64
-- Docker Engine with the Docker Compose plugin
-- Access to the RK3576 device nodes, especially `/dev/rknpu` and `/dev/dma_heap`
-- A Home Assistant instance on the same network, or the optional Home Assistant container in this compose file
-
-## Quick Start
-
-On the RK3576 board:
+Use Linux ARM64 with the Rockchip NPU driver, Docker Engine and Compose. The speech and LLM containers use privileged device access. Keep the unauthenticated ports on a trusted network.
 
 ```bash
 git clone https://github.com/Hanzo-Huang/rk3576-home-assistant-voice.git
 cd rk3576-home-assistant-voice
+# Choose one preset
+cp .env.example .env   # RK3576
+# cp rk3588.env .env   # RK3588, including the W8A8 LLM tag
+
+docker compose up -d --build
+docker compose ps
+docker compose logs -f whisper piper openwakeword
 ```
 
-Choose one start command:
+Use `docker compose --profile homeassistant up -d --build` to include Home Assistant on port 8123. To use just speech and wake detection, run `docker compose up -d --build whisper piper openwakeword`. Stop with `docker compose --profile homeassistant down`.
+
+Builds download the selected board's model files from pinned Hugging Face revisions. You can build the ARM64 images on another machine with Buildx and ARM64 emulation. Copy the same Compose files and .env to the board. For example, run the following from the build host with SSH access to the board.
 
 ```bash
-# Voice stack only. Use this if Home Assistant runs elsewhere.
-sudo docker compose up -d --pull always
-
-# Voice stack plus Home Assistant on this RK3576 board.
-sudo docker compose --profile homeassistant up -d --pull always
+docker compose build whisper piper
+docker save --platform linux/arm64 $(docker compose config --images whisper piper) | gzip -1 | ssh "$BOARD" 'gzip -d | docker load'
+# On the board, from the project directory
+docker compose up -d --no-build
 ```
 
-Check status:
+Once the matching images have been published to GHCR, `docker compose pull` can replace the build and transfer steps for Whisper, SenseVoice and Piper. MMS is build-only. Never mix RK3576 and RK3588 graphs.
 
-```bash
-sudo docker compose ps
-sudo docker compose logs -f
+## Choose a language and voice
+
+Set these variables in .env alongside the board preset. Rebuild after changing the board, model or voice. Each container serves one installed model.
+
+| Setting | Choices |
+| --- | --- |
+| STT_MODEL | `whisper` (default) or `sensevoice` |
+| STT_LANGUAGE | `en` (default), `zh`, `es`, `fr` or another supported language code |
+| PIPER_VOICE on either board | `en_US-amy-medium` (default), `zh_CN-huayan-medium`, `es_ES-mms`, `fr_FR-mms` |
+| Additional RK3576 voices | `en_GB-alan-medium`, `es_ES-davefx-medium`, `fr_FR-siwis-medium` |
+
+Whisper accepts the multilingual tokenizer's 99 language prompts. Accuracy varies by language. SenseVoice supports English, Mandarin, Cantonese (`yue`), Japanese and Korean, plus `auto` for language detection. Wyoming requests such as `fr-FR` override the configured default for that utterance. Missing or unsupported requests use the configured default. Both recognizers split long recordings into overlapping 20-second windows.
+
+For Spanish on either board, set these values and run `docker compose up -d --build whisper piper`.
+
+```dotenv
+STT_MODEL=whisper
+STT_LANGUAGE=es
+PIPER_VOICE=es_ES-mms
 ```
 
-If you started Home Assistant here, open:
+For Mandarin, try `STT_MODEL=sensevoice`, `STT_LANGUAGE=zh` and `PIPER_VOICE=zh_CN-huayan-medium`. Match the Assist pipeline language to the selected voice.
 
-```text
-http://RK3576_BOARD_IP:8123
-```
+The TTS service caches up to 16 short responses in memory, keyed by text, speaker and synthesis settings. Set `TTS_CACHE_SIZE=0` to disable caching. STT uses both RK3576 cores or all three RK3588 cores by default. To share the NPU with other applications, try `NPU_CORES=NPU_CORE_AUTO`.
 
-Use the RK3576 board IP address when adding services in Home Assistant.
+### Model sources
 
-## Services
+[Whisper](https://huggingface.co/HanzoHuang/Whisper-RKNN2), [SenseVoice Small](https://huggingface.co/HanzoHuang/SenseVoice-RKNN2), [Piper](https://huggingface.co/HanzoHuang/Piper-RKNN2) and [MMS](https://huggingface.co/HanzoHuang/MMS-TTS-RKNN2) come from HanzoHuang's RKNN2 repositories. The MMS model cards specify CC BY-NC 4.0 for noncommercial use. Review each Piper voice card and the FunASR license for SenseVoice. See [the downloader](runtime/download_model.py) for revisions and [the voice catalog](piper/models.json) for board coverage.
 
-The compose stack exposes these local services:
+## Wake words
 
-| Service | Purpose | Port |
-| --- | --- | ---: |
-| Piper | Text-to-speech | `10200` |
-| Whisper | Speech-to-text | `10300` |
-| openWakeWord | Wake-word detection | `10400` |
-| RKLLM API | Local LLM, OpenAI-compatible API | `8001` |
+Choose the wake word in Home Assistant. The pinned openWakeWord image includes `okay_nabu`, `hey_jarvis`, `alexa`, `hey_mycroft` and `hey_rhasspy`. Place compatible custom .tflite models in `wake-models/` and restart openwakeword to discover them. The old preload option is deprecated.
 
-## Performance
-
-Tested model stack:
-
-- 🎙️ **STT:** Whisper
-- 🧠 **LLM:** Qwen2.5-1.5B-Instruct
-- 🔊 **TTS:** Piper (Amy Medium)
-
-All three models are accelerated by the RK3576 NPU.
-
-Tested LLM configurations:
-
-| Model | Quantization | LLM RAM usage |
-| --- | --- | ---: |
-| Qwen2.5-1.5B-Instruct | W4A16 | ~1.5 GB |
-| Qwen2.5-3B-Instruct | W4A16 | ~2.5 GB |
-
-Performance with **Qwen2.5-1.5B-Instruct (W4A16)**:
-
-| Stage | Time |
-| --- | ---: |
-| 🎙️ Whisper transcription | 0.626 s |
-| 🧠 LLM response | 2.82 s |
-| 🔊 Piper (Amy Medium) synthesis | 0.474 s |
+The defaults require two activations at a threshold of 0.5 and use a two-second cooldown. If the assistant misses quiet speech, test `WAKE_TRIGGER_LEVEL=1`. For unwanted activations, increase `WAKE_THRESHOLD` gradually. Set `WAKE_REFRACTORY_SECONDS` for the cooldown. Recreate the service with `docker compose up -d openwakeword` after editing .env.
 
 ## Configure Home Assistant
 
@@ -97,13 +75,13 @@ In Home Assistant:
 1. Open **Settings -> Devices & services**.
 2. Select **Add integration**.
 3. Search for **Wyoming Protocol**.
-4. Add each service below, using the RK3576 board IP address as the host.
+4. Add each service below, using the board IP address as the host.
 
 | Service | Host | Port |
 | --- | --- | ---: |
-| Whisper STT | RK3576 board IP | `10300` |
-| Piper TTS | RK3576 board IP | `10200` |
-| openWakeWord | RK3576 board IP | `10400` |
+| Whisper or SenseVoice STT | board IP | `10300` |
+| Piper or MMS TTS | board IP | `10200` |
+| openWakeWord | board IP | `10400` |
 
 ### 2. Create an Assist pipeline
 
@@ -111,8 +89,8 @@ In Home Assistant:
 
 1. Open **Settings -> Voice assistants**.
 2. Create a new Assist pipeline, or edit an existing one.
-3. Select the Wyoming Whisper service for speech-to-text.
-4. Select the Wyoming Piper service for text-to-speech.
+3. Select the Wyoming speech recognition service for speech-to-text.
+4. Select the Wyoming speech synthesis service for text-to-speech.
 5. Select the Wyoming openWakeWord service for wake-word detection.
 
 At this point, Home Assistant can use the local speech services.
@@ -134,7 +112,7 @@ After Home Assistant restarts, open **Settings -> Devices & services -> Add inte
 
 ### 4. Add the local LLM
 
-To use the RK3576 LLM as the conversation agent, add the Local LLM integration through HACS:
+To use the local LLM as the conversation agent, add the Local LLM integration through HACS:
 
 [![Open Local LLM in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?category=Integration&repository=home-llm&owner=acon96)
 
@@ -144,7 +122,7 @@ Configure it with:
 
 ```text
 Backend: OpenAI Compatible Conversations API
-API hostname: RK3576_BOARD_IP
+API hostname: BOARD_IP
 API port: 8001
 API path: /v1
 API key: sk-local
@@ -153,226 +131,8 @@ Model name: rkllm-model
 
 The API key is only a placeholder for the local server.
 
-Then return to **Settings -> Voice assistants**, edit the Assist pipeline, and select the new local conversation agent.
+Select the new conversation agent in the Assist pipeline.
 
-## Stop or Update
+## Verification
 
-Stop the stack:
-
-```bash
-sudo docker compose down
-```
-
-Pull newer images and restart:
-
-```bash
-sudo docker compose pull
-sudo docker compose up -d
-```
-
-View logs for one service:
-
-```bash
-sudo docker compose logs -f whisper
-sudo docker compose logs -f piper
-sudo docker compose logs -f openwakeword
-sudo docker compose logs -f llm
-```
-
-## Customize
-
-### Change the wake word
-
-The default openWakeWord model is `ok_nabu`.
-
-To change it, edit the `openwakeword` command in [`docker-compose.yml`](docker-compose.yml):
-
-```yaml
-command:
-  - --uri
-  - tcp://0.0.0.0:10400
-  - --preload-model
-  - ok_nabu
-```
-
-Replace `ok_nabu` with the openWakeWord model you want to preload.
-
-### Change the LLM
-
-The default LLM image is:
-
-```text
-ghcr.io/hanzo-huang/rkllm-docker/qwen2.5-1.5b-instruct:w4a16-rk3576
-```
-
-To use another RK3576-compatible model, choose an image from the [`rkllm-docker` repository](https://github.com/hanzo-huang/rkllm-docker) and replace the `llm.image` value in [`docker-compose.yml`](docker-compose.yml).
-
-Restart after editing:
-
-```bash
-sudo docker compose up -d
-```
-
-### Change the Piper voice
-
-Piper images are built with one voice each:
-
-| Voice | Language | Image tag |
-| --- | --- | --- |
-| Amy Medium (default) | English (US) | `en-us-amy-medium` or `latest` |
-| Huayan Medium | Chinese (Mandarin) | `zh-cn-huayan-medium` |
-
-To use Chinese speech, change `piper.image` in [`docker-compose.yml`](docker-compose.yml):
-
-```yaml
-piper:
-  image: ghcr.io/hanzo-huang/wyoming-piper-rk3576:zh-cn-huayan-medium
-  restart: unless-stopped
-  privileged: true
-  ports:
-    - "10200:10200"
-```
-
-Then pull and restart Piper:
-
-```bash
-sudo docker compose pull piper
-sudo docker compose up -d piper
-```
-
-Select the Chinese voice in your Home Assistant Assist pipeline. For Chinese recognition too, configure Whisper as described below.
-
-### Change Whisper language
-
-Whisper supports English and Chinese model vocabularies in this image. The default service starts with English.
-
-To use Chinese, override the Whisper command in [`docker-compose.yml`](docker-compose.yml):
-
-```yaml
-whisper:
-  image: ghcr.io/hanzo-huang/wyoming-whisper-rk3576:latest
-  restart: unless-stopped
-  privileged: true
-  ports:
-    - "10300:10300"
-  command:
-    - python
-    - /app/wyoming_service.py
-    - --model-dir
-    - /app/model
-    - --uri
-    - tcp://0.0.0.0:10300
-    - --language
-    - zh
-```
-
-Restart after editing:
-
-```bash
-sudo docker compose up -d
-```
-
-## Troubleshooting
-
-### A service keeps restarting
-
-Check its logs first:
-
-```bash
-sudo docker compose logs -f whisper
-```
-
-If Whisper, Piper, or the LLM cannot access the NPU, confirm the board exposes the expected devices:
-
-```bash
-ls -l /dev/rknpu /dev/dma_heap
-```
-
-### Home Assistant cannot connect
-
-Confirm the containers are running:
-
-```bash
-sudo docker compose ps
-```
-
-Make sure Home Assistant uses the RK3576 board IP address, not `localhost`, unless Home Assistant is running on the same board with host networking.
-
-### The LLM integration does not respond
-
-Check the LLM container logs:
-
-```bash
-sudo docker compose logs -f llm
-```
-
-Then confirm the Local LLM integration uses:
-
-```text
-API path: /v1
-API port: 8001
-Model name: rkllm-model
-```
-
-## Development Notes
-
-The Whisper and Piper images are built by GitHub Actions for Linux ARM64.
-
-The services have separate workflows: **Build Whisper image** and **Build Piper images**.
-To build only Chinese Piper, open **Actions -> Build Piper images -> Run workflow**
-and set **voice** to `zh-cn-huayan-medium`. Use `en-us-amy-medium` for English,
-or `all` to build every voice in the catalog. An unknown voice tag fails before
-any image build starts.
-
-The same selection works through the GitHub CLI:
-
-```bash
-gh workflow run build-piper.yml -f voice=zh-cn-huayan-medium
-```
-
-Automatic push and pull request builds run for changes to the corresponding
-service, shared runtime, or workflow. Version tags build both services and all
-Piper voices. Manual Piper builds do not require a Whisper model release.
-
-Piper model files stay on [Hugging Face](https://huggingface.co/buckets/HanzoHuang/piper-voices-rknn-bucket/tree). The Piper Dockerfile downloads and includes only the selected voice's three inference files: `encoder.onnx`, `decoder_rk3576.rknn`, and `config.json`. Other decoders, training checkpoints, datasets, and training scripts are not downloaded. No model release bundle or local model download is needed.
-
-To add a Piper voice, append an entry to [`piper/models.json`](piper/models.json):
-
-```json
-{
-  "voice": "zh_CN-huayan-medium",
-  "tag": "zh-cn-huayan-medium",
-  "url": "https://huggingface.co/buckets/HanzoHuang/piper-voices-rknn-bucket/resolve/zh/zh_CN/huayan/medium",
-  "default": false
-}
-```
-
-Use a unique lowercase image tag and a direct download directory URL containing those three files. Keep exactly one entry with `"default": true`; it also receives the `latest` tag. The workflow reads this catalog and builds each voice automatically. Version and commit tags also include the voice tag, for example `v1.0.0-zh-cn-huayan-medium`.
-
-To build a voice locally without editing the catalog:
-
-```bash
-docker buildx build --platform linux/arm64 --load \
-  -f piper/Dockerfile \
-  --build-arg PIPER_VOICE=zh_CN-huayan-medium \
-  --build-arg PIPER_MODEL_URL=https://huggingface.co/buckets/HanzoHuang/piper-voices-rknn-bucket/resolve/zh/zh_CN/huayan/medium \
-  -t wyoming-piper-rk3576:zh-cn-huayan-medium .
-```
-
-`PIPER_VOICE` sets the voice name advertised over Wyoming; `--voice` can override it at runtime. Docker caches model downloads, so use `--no-cache` when rebuilding after files change at the same URL.
-
-Whisper still downloads its model archive from the GitHub release selected by the workflow's `model_release` input into [`whisper/model`](whisper/model). See its model directory README for the expected files. Model assets are intentionally not committed to this repository.
-
-## Related Projects
-
-- [Wyoming protocol](https://github.com/rhasspy/wyoming)
-- [openWakeWord](https://github.com/dscripka/openWakeWord)
-- [Local LLM integration for Home Assistant](https://github.com/acon96/home-llm)
-- [RKLLM Docker images](https://github.com/hanzo-huang/rkllm-docker)
-
-## Acknowledgements
-
-Thanks to:
-
-- [airockchip/rknn_model_zoo](https://github.com/airockchip/rknn_model_zoo) for the Whisper RKNN model source used by this project.
-- [danielferr85/piper-voices-rknn](https://huggingface.co/danielferr85/piper-voices-rknn) for the Piper voices RKNN model used by this project.
+Run `python3 -m unittest discover -s tests` for the model catalog checks. See [hardware tests](tests/README.md) for Wyoming checks and measurements.

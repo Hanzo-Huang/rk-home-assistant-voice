@@ -17,13 +17,6 @@ on:
       - .dockerignore
       - .github/workflows/build-whisper.yml
   workflow_dispatch:
-    inputs:
-      model_release:
-        description: Release tag containing the Whisper model bundle
-        type: string
-        required: true
-        default: models-v1
-
 permissions:
   contents: read
   packages: write
@@ -32,46 +25,16 @@ concurrency:
   group: build-whisper-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  MODEL_RELEASE: ${{ inputs.model_release || 'models-v1' }}
-  WHISPER_MODELS: whisper-rk3576-models.tar.gz
-  WHISPER_IMAGE: ghcr.io/hanzo-huang/wyoming-whisper-rk3576
-
 jobs:
   whisper:
-    name: Build ARM64 Whisper image
+    strategy:
+      fail-fast: false
+      matrix:
+        soc: [rk3576, rk3588]
+        model: [whisper, sensevoice]
     runs-on: ubuntu-latest
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Download Whisper model archive
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$MODEL_RELEASE" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "$WHISPER_MODELS" \
-            --pattern SHA256SUMS
-          awk -v file="$WHISPER_MODELS" '$2 == file || $2 == "*" file' SHA256SUMS > whisper.sha256
-          test -s whisper.sha256
-          sha256sum --check whisper.sha256
-          tar -xzf "$WHISPER_MODELS"
-          rm "$WHISPER_MODELS" SHA256SUMS whisper.sha256
-
-      - name: Verify model files
-        run: |
-          required=(
-            whisper/model/whisper_encoder_base_20s.rknn
-            whisper/model/whisper_decoder_base_20s.rknn
-            whisper/model/mel_80_filters.txt
-            whisper/model/vocab_en.txt
-            whisper/model/vocab_zh.txt
-          )
-          for file in "${required[@]}"; do
-            [[ -s "$file" ]] || { echo "Missing model file: $file"; exit 1; }
-          done
+      - uses: actions/checkout@v4
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -91,24 +54,29 @@ jobs:
         id: whisper-meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.WHISPER_IMAGE }}
+          images: ghcr.io/hanzo-huang/wyoming-whisper-${{ matrix.soc }}
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
-            type=ref,event=tag
-            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ matrix.model == 'whisper' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+            type=raw,value=${{ matrix.model }},enable={{is_default_branch}}
+            type=ref,event=branch,suffix=-${{ matrix.model }}
+            type=ref,event=tag,suffix=-${{ matrix.model }}
+            type=sha,prefix=sha-,suffix=-${{ matrix.model }}
 
       - name: Build and publish Whisper
         uses: docker/build-push-action@v6
         with:
           context: .
           file: whisper/Dockerfile
+          build-args: |
+            SOC=${{ matrix.soc }}
+            STT_MODEL=${{ matrix.model }}
           platforms: linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.whisper-meta.outputs.tags }}
           labels: ${{ steps.whisper-meta.outputs.labels }}
-          cache-from: type=gha,scope=whisper
-          cache-to: type=gha,mode=max,scope=whisper
+          cache-from: type=gha,scope=whisper-${{ matrix.soc }}-${{ matrix.model }}
+          cache-to: type=gha,mode=max,scope=whisper-${{ matrix.soc }}-${{ matrix.model }}
           provenance: true
           sbom: true
 
