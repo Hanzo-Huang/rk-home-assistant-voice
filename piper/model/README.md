@@ -1,1 +1,0 @@
-The [voice catalog](../models.json) lists supported boards. The [downloader](../../runtime/download_model.py) installs one voice into /app/model during the build. Keep graph files out of Git. Piper requires the board-specific decoder, encoder.onnx and config.json. MMS hybrid voices also require runtime.json and vocab.json.

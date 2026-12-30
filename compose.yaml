@@ -1,0 +1,61 @@
+# Choose one board for all three NPU services. Change the three image lines
+# together for RK3588. Model choices are listed next to each service.
+services:
+  stt:
+    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/stt:rk3576-whisper-base
+    # Also available: rk3588-whisper-base, rk3576-sensevoice-small, rk3588-sensevoice-small
+    environment:
+      STT_LANGUAGE: en  # Whisper: en, zh, es, fr, ...  SenseVoice: auto, en, zh, yue, ja, ko
+    restart: unless-stopped
+    privileged: true
+    ports: ["10300:10300"]
+
+  tts:
+    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/tts:rk3576-piper-en-us-amy-medium
+    # Both boards: replace rk3576 with rk3588 and/or en-us-amy-medium with zh-cn-huayan-medium.
+    # RK3576 also offers piper-en-gb-alan-medium, piper-es-es-davefx-medium, piper-fr-fr-siwis-medium.
+    environment:
+      TTS_CACHE_SIZE: "16"
+    restart: unless-stopped
+    privileged: true
+    ports: ["10200:10200"]
+
+  wake:
+    # Select okay_nabu, hey_jarvis, alexa, hey_mycroft or hey_rhasspy in Assist.
+    image: rhasspy/wyoming-openwakeword@sha256:b2ddb3d6fe719c88619a2bfcbd96cf74c0f81cef90f6a479eeb7b8aab59e5a13
+    restart: unless-stopped
+    ports: ["10400:10400"]
+    command:
+      - --uri
+      - tcp://0.0.0.0:10400
+      - --threshold
+      - "0.5"
+      - --trigger-level
+      - "2"
+      - --refractory-seconds
+      - "2"
+      - --custom-model-dir
+      - /custom
+    volumes:
+      - ./wake/custom:/custom:ro
+
+  llm:
+    image: ghcr.io/hanzo-huang/rkllm-docker/llm/qwen2.5-1.5b-instruct:rk3576-w4a16
+    # RK3588 tag: rk3588-w8a8
+    restart: unless-stopped
+    privileged: true
+    ports: ["8001:8001"]
+    volumes:
+      - /dev:/dev
+
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    profiles: [homeassistant]
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    volumes:
+      - ./homeassistant/config:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+    depends_on: [stt, tts, wake, llm]

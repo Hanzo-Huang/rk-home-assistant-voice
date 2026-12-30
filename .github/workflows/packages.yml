@@ -1,0 +1,66 @@
+name: Publish Wyoming packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'stt/**'
+      - 'tts/**'
+      - 'runtime/**'
+      - '.dockerignore'
+      - '.github/workflows/packages.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: One package tag or all
+        default: all
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.select.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: select
+        env:
+          TAG: ${{ inputs.tag || 'all' }}
+        run: |
+          matrix=$(python3 runtime/packages.py list | jq -Rsc --arg tag "$TAG" '
+            split("\n") | map(split(" ") | select(.[2]=="package" and ($tag=="all" or .[1]==$tag))
+            | {task: .[0], tag: .[1]})')
+          jq -e 'length > 0' <<<"$matrix"
+          echo "packages=$matrix" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: catalog
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.catalog.outputs.packages) }}
+    concurrency:
+      group: package-${{ matrix.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build verified model package
+        run: python3 runtime/packages.py build "${{ matrix.tag }}"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish image
+        run: docker push ghcr.io/hanzo-huang/rk3576-home-assistant-voice/${{ matrix.task }}:${{ matrix.tag }}

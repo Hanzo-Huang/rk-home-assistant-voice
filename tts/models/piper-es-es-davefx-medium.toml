@@ -1,0 +1,12 @@
+model = "es_ES-davefx-medium"
+repo = "HanzoHuang/Piper-RKNN2"
+revision = "3f7ad8508994cdc6d1c01c762ba82cf02d331833"
+publish = true
+
+[targets.rk3576]
+path = "es/es_ES/davefx/medium"
+[targets.rk3576.artifacts]
+"encoder.onnx" = "700500d3a964eb6fa6bdb822b66cfbdc946f02586403ad099a109f1d8aa6df7f"
+"decoder_rk3576.rknn" = "534e4476fc1a05b67c23d4d2feb21f7f2dd12a172441b797a58d420aca5672c5"
+"config.json" = "99ea357b4a61cffc6605867ad2a01843717a577ac9e32d4d0576abdf8f9ff8f0"
+"MODEL_CARD" = "17523d253d605b262341aac23226b49686c31992af90236bd0abb7d4d154774d"

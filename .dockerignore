@@ -1,9 +1,7 @@
-**/__pycache__/
-**/*.py[cod]
-.git/
-.github/
-.agents/
-.codex/
-dist/
-homeassistant/
-wake-models/
+*
+!runtime/lib/**
+!runtime/wheels/**
+!stt/*.py
+!stt/requirements.txt
+!tts/*.py
+!tts/requirements.txt

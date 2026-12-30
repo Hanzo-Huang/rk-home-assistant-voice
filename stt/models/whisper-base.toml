@@ -1,0 +1,26 @@
+model = "whisper"
+repo = "HanzoHuang/Whisper-RKNN2"
+revision = "50d4e60419fcfbb512445b7023404e077b1951ea"
+publish = true
+
+[targets.rk3576]
+path = "rk3576/base/multilingual"
+[targets.rk3576.artifacts]
+"encoder.rknn" = "0ee686c95b587f2cea774c83c94e0cbb88c13d68ed365164c3fb9e6b448090db"
+"decoder.rknn" = "2f802f91770eec5c8a9caa1a0dd1f422ac4d0fb04d4902018916eb2efc61a49c"
+"mel_80_filters.txt" = "dab781aec9ccef394d53fdca80977939a21fb8990af8add3b463c548396cb636"
+"vocab_zh.txt" = "d04f1423550ba73e41c1e2ca6254ae5cb2c9c01f735cd09c60c21f93c34f6eab"
+"LICENSE-Apache-2.0.txt" = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+"LICENSE-Whisper-MIT.txt" = "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d"
+"README.md" = "d070fd26d7719c569338aa0fe9841095f5f7ecdefc195d4c4661b68070911674"
+
+[targets.rk3588]
+path = "rk3588/base/multilingual"
+[targets.rk3588.artifacts]
+"encoder.rknn" = "9ccbfee4ed78bff7fb0071b43f3e84bc7b150fab35a45390192532bff9897f44"
+"decoder.rknn" = "39aaa868d5e3d920e168a5b82a86c4217e711d6d96f96f295fc126890d40bd9c"
+"mel_80_filters.txt" = "dab781aec9ccef394d53fdca80977939a21fb8990af8add3b463c548396cb636"
+"vocab_zh.txt" = "d04f1423550ba73e41c1e2ca6254ae5cb2c9c01f735cd09c60c21f93c34f6eab"
+"LICENSE-Apache-2.0.txt" = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+"LICENSE-Whisper-MIT.txt" = "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d"
+"README.md" = "ee5416b07d674e86c73743950067417e44778bbff99fc482475082b96bae760c"

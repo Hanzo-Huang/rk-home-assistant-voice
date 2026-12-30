@@ -1,1 +1,0 @@
-The [downloader](../../runtime/download_model.py) installs Whisper Base or SenseVoice Small for the selected SoC into /app/model. Keep model files out of Git. Whisper uses vocab_zh.txt for every language because it contains the multilingual byte vocabulary.

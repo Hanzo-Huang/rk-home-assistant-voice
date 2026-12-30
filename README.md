@@ -1,70 +1,63 @@
 # Home Assistant Voice on RK3576 and RK3588
 
-Run Home Assistant Assist locally using Wyoming speech recognition, synthesis and wake-word detection. Whisper Base and SenseVoice Small use the Rockchip NPU. Piper and MMS use a CPU ONNX encoder and an NPU decoder. The stack also includes a Qwen2.5 1.5B RKLLM server on port 8001.
+Use Home Assistant Assist with local speech recognition, speech synthesis and wake-word detection. Each ARM64 speech package contains a Wyoming server and one model for one board. The first pull downloads the weights. Speech runs offline after that.
 
-## Start the stack
+## Run with Compose
 
-Use Linux ARM64 with the Rockchip NPU driver, Docker Engine and Compose. The speech and LLM containers use privileged device access. Keep the unauthenticated ports on a trusted network.
+Save [compose.yaml](compose.yaml) in an empty directory on a Linux ARM64 board with the Rockchip NPU driver and Docker Compose. Only this file is needed when the images are available locally or from GHCR. There is no .env file, source checkout or model download step on the board.
 
-```bash
-git clone https://github.com/Hanzo-Huang/rk3576-home-assistant-voice.git
-cd rk3576-home-assistant-voice
-# Choose one preset
-cp .env.example .env   # RK3576
-# cp rk3588.env .env   # RK3588, including the W8A8 LLM tag
+1. Choose the board by editing the image tags in compose.yaml. The defaults use RK3576. For RK3588 change the `stt` and `tts` tag prefixes to `rk3588-` and the `llm` tag to `rk3588-w8a8`. The wake image works on both.
+2. Select an STT tag and a TTS tag below. Set `STT_LANGUAGE` to match your Assist pipeline.
+3. Start the services you need. The speech and LLM containers use privileged device access. Keep the unauthenticated ports on a trusted network.
 
-docker compose up -d --build
-docker compose ps
-docker compose logs -f whisper piper openwakeword
+```sh
+docker compose up -d stt tts wake       # speech only
+docker compose up -d                    # include the local LLM
+docker compose --profile homeassistant up -d  # also run Home Assistant on port 8123
 ```
 
-Use `docker compose --profile homeassistant up -d --build` to include Home Assistant on port 8123. To use just speech and wake detection, run `docker compose up -d --build whisper piper openwakeword`. Stop with `docker compose --profile homeassistant down`.
+After changing a tag, run `docker compose up -d stt tts wake` again. To update published images, use `docker compose pull stt tts wake` first. Run `docker compose logs -f stt tts wake` for diagnostics. Use `docker compose --profile homeassistant down` to stop the stack.
 
-Builds download the selected board's model files from pinned Hugging Face revisions. You can build the ARM64 images on another machine with Buildx and ARM64 emulation. Copy the same Compose files and .env to the board. For example, run the following from the build host with SSH access to the board.
+If upgrading from the old docker-compose.yml, stop its services before switching to the new names. Move any custom wake files from `wake-models/` into `wake/custom/`. The optional Home Assistant config still uses `homeassistant/config/`.
 
-```bash
-docker compose build whisper piper
-docker save --platform linux/arm64 $(docker compose config --images whisper piper) | gzip -1 | ssh "$BOARD" 'gzip -d | docker load'
-# On the board, from the project directory
-docker compose up -d --no-build
+## Model packages
+
+Keep the image name and replace the tag after its last colon. For example, Mandarin recognition and speech on RK3588 use these settings in the existing services.
+
+```yaml
+  stt:
+    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/stt:rk3588-sensevoice-small
+    environment:
+      STT_LANGUAGE: zh
+  tts:
+    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/tts:rk3588-piper-zh-cn-huayan-medium
 ```
 
-Once the matching images have been published to GHCR, `docker compose pull` can replace the build and transfer steps for Whisper, SenseVoice and Piper. MMS is build-only. Never mix RK3576 and RK3588 graphs.
+| Service and model | RK3576 tag | RK3588 tag |
+| --- | --- | --- |
+| STT · Whisper Base | rk3576-whisper-base | rk3588-whisper-base |
+| STT · SenseVoice Small | rk3576-sensevoice-small | rk3588-sensevoice-small |
+| TTS · Amy, US English | rk3576-piper-en-us-amy-medium | rk3588-piper-en-us-amy-medium |
+| TTS · Huayan, Mandarin | rk3576-piper-zh-cn-huayan-medium | rk3588-piper-zh-cn-huayan-medium |
+| TTS · Alan, British English | rk3576-piper-en-gb-alan-medium | — |
+| TTS · Davefx, Spanish | rk3576-piper-es-es-davefx-medium | — |
+| TTS · Siwis, French | rk3576-piper-fr-fr-siwis-medium | — |
 
-## Choose a language and voice
+Whisper accepts 99 language prompts, including English, Mandarin, Spanish and French. SenseVoice supports `en`, `zh`, `yue`, `ja`, `ko` and `auto`. Supported Wyoming requests such as `fr-FR` override the default language. TTS caches 16 short responses in memory. Set `TTS_CACHE_SIZE` to 0 to disable it.
 
-Set these variables in .env alongside the board preset. Rebuild after changing the board, model or voice. Each container serves one installed model.
+**MMS is local only.** Spanish and French MMS models are marked build-only and noncommercial (CC BY-NC 4.0). Once installed, set the entire TTS image to `local/tts:rk3576-mms-es-es` or `local/tts:rk3576-mms-fr-fr`. Use `rk3588` for the other board. Avoid pulling these tags from a registry.
 
-| Setting | Choices |
-| --- | --- |
-| STT_MODEL | `whisper` (default) or `sensevoice` |
-| STT_LANGUAGE | `en` (default), `zh`, `es`, `fr` or another supported language code |
-| PIPER_VOICE on either board | `en_US-amy-medium` (default), `zh_CN-huayan-medium`, `es_ES-mms`, `fr_FR-mms` |
-| Additional RK3576 voices | `en_GB-alan-medium`, `es_ES-davefx-medium`, `fr_FR-siwis-medium` |
+## Where the weights live
 
-Whisper accepts the multilingual tokenizer's 99 language prompts. Accuracy varies by language. SenseVoice supports English, Mandarin, Cantonese (`yue`), Japanese and Korean, plus `auto` for language detection. Wyoming requests such as `fr-FR` override the configured default for that utterance. Missing or unsupported requests use the configured default. Both recognizers split long recordings into overlapping 20-second windows.
+| Service | Source | Location at runtime |
+| --- | --- | --- |
+| [STT configs](stt/models) | [Whisper](https://huggingface.co/HanzoHuang/Whisper-RKNN2), [SenseVoice](https://huggingface.co/HanzoHuang/SenseVoice-RKNN2) | /app/model in the STT image |
+| [TTS configs](tts/models) | [Piper](https://huggingface.co/HanzoHuang/Piper-RKNN2), [MMS](https://huggingface.co/HanzoHuang/MMS-TTS-RKNN2) | /app/model in the TTS image |
+| [Wake words](wake/README.md) | Pinned rhasspy/wyoming-openwakeword ARM64 image | Bundled TFLite models and optional /custom directory |
 
-For Spanish on either board, set these values and run `docker compose up -d --build whisper piper`.
+Select Okay Nabu, Hey Jarvis, Alexa, Hey Mycroft or Hey Rhasspy in Assist. The [wake guide](wake/README.md) lists filenames, settings and custom model instructions.
 
-```dotenv
-STT_MODEL=whisper
-STT_LANGUAGE=es
-PIPER_VOICE=es_ES-mms
-```
-
-For Mandarin, try `STT_MODEL=sensevoice`, `STT_LANGUAGE=zh` and `PIPER_VOICE=zh_CN-huayan-medium`. Match the Assist pipeline language to the selected voice.
-
-The TTS service caches up to 16 short responses in memory, keyed by text, speaker and synthesis settings. Set `TTS_CACHE_SIZE=0` to disable caching. STT uses both RK3576 cores or all three RK3588 cores by default. To share the NPU with other applications, try `NPU_CORES=NPU_CORE_AUTO`.
-
-### Model sources
-
-[Whisper](https://huggingface.co/HanzoHuang/Whisper-RKNN2), [SenseVoice Small](https://huggingface.co/HanzoHuang/SenseVoice-RKNN2), [Piper](https://huggingface.co/HanzoHuang/Piper-RKNN2) and [MMS](https://huggingface.co/HanzoHuang/MMS-TTS-RKNN2) come from HanzoHuang's RKNN2 repositories. The MMS model cards specify CC BY-NC 4.0 for noncommercial use. Review each Piper voice card and the FunASR license for SenseVoice. See [the downloader](runtime/download_model.py) for revisions and [the voice catalog](piper/models.json) for board coverage.
-
-## Wake words
-
-Choose the wake word in Home Assistant. The pinned openWakeWord image includes `okay_nabu`, `hey_jarvis`, `alexa`, `hey_mycroft` and `hey_rhasspy`. Place compatible custom .tflite models in `wake-models/` and restart openwakeword to discover them. The old preload option is deprecated.
-
-The defaults require two activations at a threshold of 0.5 and use a two-second cooldown. If the assistant misses quiet speech, test `WAKE_TRIGGER_LEVEL=1`. For unwanted activations, increase `WAKE_THRESHOLD` gradually. Set `WAKE_REFRACTORY_SECONDS` for the cooldown. Recreate the service with `docker compose up -d openwakeword` after editing .env.
+Maintainers can [build packages from Hugging Face](runtime/README.md). Each TOML file pins the repository, revision, board paths, SHA256 checksums and publication setting.
 
 ## Configure Home Assistant
 
@@ -132,7 +125,3 @@ Model name: rkllm-model
 The API key is only a placeholder for the local server.
 
 Select the new conversation agent in the Assist pipeline.
-
-## Verification
-
-Run `python3 -m unittest discover -s tests` for the model catalog checks. See [hardware tests](tests/README.md) for Wyoming checks and measurements.
