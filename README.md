@@ -6,7 +6,7 @@ Use Home Assistant Assist with local speech recognition, speech synthesis and wa
 
 Save [compose.yaml](compose.yaml) in an empty directory on a Linux ARM64 board with the Rockchip NPU driver and Docker Compose. Only this file is needed when the images are available locally or from GHCR. There is no .env file, source checkout or model download step on the board.
 
-1. Choose the board by editing the image tags in compose.yaml. The defaults use RK3576. For RK3588 change the `stt` and `tts` tag prefixes to `rk3588-` and the `llm` tag to `rk3588-w8a8`. The wake image works on both.
+1. Choose the board by editing the image tags in compose.yaml. The defaults use RK3576. For RK3588 change the `stt` and `tts` tag suffixes to `-rk3588` and the `llm` tag to `rk3588-w8a8`. The wake image works on both.
 2. Select an STT tag and a TTS tag below. Set `STT_LANGUAGE` to match your Assist pipeline.
 3. Start the services you need. The speech and LLM containers use privileged device access. Keep the unauthenticated ports on a trusted network.
 
@@ -22,30 +22,36 @@ If upgrading from the old docker-compose.yml, stop its services before switching
 
 ## Model packages
 
-Keep the image name and replace the tag after its last colon. For example, Mandarin recognition and speech on RK3588 use these settings in the existing services.
+Each package is named for a task and a model family. The tag selects the variant and board. For reproducible deployments append the release version to a speech tag, for example `base-rk3576-v2.1.0` or `en-us-amy-medium-rk3576-v2.1.0`. Tags without a version track the latest published build.
+
+**Upgrading from v2.0.0** — replace both speech image lines with the new paths in [compose.yaml](compose.yaml). The old STT and TTS packages have been retired. Keep your existing service settings and volumes. Run `docker compose pull stt tts && docker compose up -d stt tts`.
+
+Use the prefix `ghcr.io/hanzo-huang/rk-home-assistant-voice/` before each package below.
+
+| Package | Variant | RK3576 tag | RK3588 tag |
+| --- | --- | --- | --- |
+| `stt/whisper` | Base | `base-rk3576` | `base-rk3588` |
+| `stt/sensevoice` | Small | `small-rk3576` | `small-rk3588` |
+| `tts/piper` | Amy, US English | `en-us-amy-medium-rk3576` | `en-us-amy-medium-rk3588` |
+| `tts/piper` | Huayan, Mandarin | `zh-cn-huayan-medium-rk3576` | `zh-cn-huayan-medium-rk3588` |
+| `tts/piper` | Alan, British English | `en-gb-alan-medium-rk3576` | — |
+| `tts/piper` | Davefx, Spanish | `es-es-davefx-medium-rk3576` | — |
+| `tts/piper` | Siwis, French | `fr-fr-siwis-medium-rk3576` | — |
+
+For Mandarin on RK3588, change the following fields in the existing services.
 
 ```yaml
   stt:
-    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/stt:rk3588-sensevoice-small
+    image: ghcr.io/hanzo-huang/rk-home-assistant-voice/stt/sensevoice:small-rk3588
     environment:
       STT_LANGUAGE: zh
   tts:
-    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/tts:rk3588-piper-zh-cn-huayan-medium
+    image: ghcr.io/hanzo-huang/rk-home-assistant-voice/tts/piper:zh-cn-huayan-medium-rk3588
 ```
-
-| Service and model | RK3576 tag | RK3588 tag |
-| --- | --- | --- |
-| STT · Whisper Base | rk3576-whisper-base | rk3588-whisper-base |
-| STT · SenseVoice Small | rk3576-sensevoice-small | rk3588-sensevoice-small |
-| TTS · Amy, US English | rk3576-piper-en-us-amy-medium | rk3588-piper-en-us-amy-medium |
-| TTS · Huayan, Mandarin | rk3576-piper-zh-cn-huayan-medium | rk3588-piper-zh-cn-huayan-medium |
-| TTS · Alan, British English | rk3576-piper-en-gb-alan-medium | — |
-| TTS · Davefx, Spanish | rk3576-piper-es-es-davefx-medium | — |
-| TTS · Siwis, French | rk3576-piper-fr-fr-siwis-medium | — |
 
 Whisper accepts 99 language prompts, including English, Mandarin, Spanish and French. SenseVoice supports `en`, `zh`, `yue`, `ja`, `ko` and `auto`. Supported Wyoming requests such as `fr-FR` override the default language. TTS caches 16 short responses in memory. Set `TTS_CACHE_SIZE` to 0 to disable it.
 
-**MMS is local only.** Spanish and French MMS models are marked build-only and noncommercial (CC BY-NC 4.0). Once installed, set the entire TTS image to `local/tts:rk3576-mms-es-es` or `local/tts:rk3576-mms-fr-fr`. Use `rk3588` for the other board. Avoid pulling these tags from a registry.
+**MMS is local only.** Spanish and French MMS models are marked build-only and noncommercial (CC BY-NC 4.0). Once installed, set the entire TTS image to `local/tts/mms:es-es-rk3576` or `local/tts/mms:fr-fr-rk3576`. Use `rk3588` for the other board. Avoid pulling these tags from a registry.
 
 ## Where the weights live
 

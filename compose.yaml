@@ -2,8 +2,9 @@
 # together for RK3588. Model choices are listed next to each service.
 services:
   stt:
-    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/stt:rk3576-whisper-base
-    # Also available: rk3588-whisper-base, rk3576-sensevoice-small, rk3588-sensevoice-small
+    image: ghcr.io/hanzo-huang/rk-home-assistant-voice/stt/whisper:base-rk3576
+    # RK3588 uses base-rk3588. For SenseVoice, change the package and tag together:
+    # image: ghcr.io/hanzo-huang/rk-home-assistant-voice/stt/sensevoice:small-rk3576
     environment:
       STT_LANGUAGE: en  # Whisper: en, zh, es, fr, ...  SenseVoice: auto, en, zh, yue, ja, ko
     restart: unless-stopped
@@ -11,9 +12,9 @@ services:
     ports: ["10300:10300"]
 
   tts:
-    image: ghcr.io/hanzo-huang/rk3576-home-assistant-voice/tts:rk3576-piper-en-us-amy-medium
-    # Both boards: replace rk3576 with rk3588 and/or en-us-amy-medium with zh-cn-huayan-medium.
-    # RK3576 also offers piper-en-gb-alan-medium, piper-es-es-davefx-medium, piper-fr-fr-siwis-medium.
+    image: ghcr.io/hanzo-huang/rk-home-assistant-voice/tts/piper:en-us-amy-medium-rk3576
+    # Both boards: en-us-amy-medium or zh-cn-huayan-medium followed by -rk3576 or -rk3588.
+    # RK3576 also offers en-gb-alan-medium-rk3576, es-es-davefx-medium-rk3576 and fr-fr-siwis-medium-rk3576.
     environment:
       TTS_CACHE_SIZE: "16"
     restart: unless-stopped
