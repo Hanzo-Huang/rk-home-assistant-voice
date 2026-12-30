@@ -1,3 +1,5 @@
+family = "mms"
+variant = "es-es"
 model = "es_ES-mms"
 repo = "HanzoHuang/MMS-TTS-RKNN2"
 revision = "a0f29242bb224239cf94441c480134c329aa2ad4"

@@ -1,3 +1,5 @@
+family = "whisper"
+variant = "base"
 model = "whisper"
 repo = "HanzoHuang/Whisper-RKNN2"
 revision = "50d4e60419fcfbb512445b7023404e077b1951ea"

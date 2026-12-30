@@ -3,6 +3,7 @@ name: Publish Wyoming packages
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*']
     paths:
       - 'stt/**'
       - 'tts/**'
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: One package tag or all
+        description: Package reference such as stt/whisper:base-rk3588 or all
         default: all
         required: true
         type: string
@@ -32,8 +33,7 @@ jobs:
           TAG: ${{ inputs.tag || 'all' }}
         run: |
           matrix=$(python3 runtime/packages.py list | jq -Rsc --arg tag "$TAG" '
-            split("\n") | map(split(" ") | select(.[2]=="package" and ($tag=="all" or .[1]==$tag))
-            | {task: .[0], tag: .[1]})')
+            split("\n") | map(split(" ") | select(.[1]=="package" and ($tag=="all" or .[0]==$tag)) | .[0])')
           jq -e 'length > 0' <<<"$matrix"
           echo "packages=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -46,21 +46,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.catalog.outputs.packages) }}
+        package: ${{ fromJSON(needs.catalog.outputs.packages) }}
     concurrency:
-      group: package-${{ matrix.tag }}
+      group: package-${{ matrix.package }}
+    env:
+      PACKAGE: ${{ matrix.package }}
+      IMAGE: ghcr.io/hanzo-huang/rk-home-assistant-voice/${{ matrix.package }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
+        if: github.ref_type != 'tag'
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
       - name: Build verified model package
-        run: python3 runtime/packages.py build "${{ matrix.tag }}"
+        if: github.ref_type != 'tag'
+        run: python3 runtime/packages.py build "$PACKAGE"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish image
-        run: docker push ghcr.io/hanzo-huang/rk3576-home-assistant-voice/${{ matrix.task }}:${{ matrix.tag }}
+      - name: Publish rolling tag
+        if: github.ref_type != 'tag'
+        run: docker push "$IMAGE"
+      - name: Pin the verified rolling image for a release
+        if: github.ref_type == 'tag'
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE-$GITHUB_REF_NAME" "$IMAGE"

@@ -1,3 +1,5 @@
+family = "piper"
+variant = "fr-fr-siwis-medium"
 model = "fr_FR-siwis-medium"
 repo = "HanzoHuang/Piper-RKNN2"
 revision = "3f7ad8508994cdc6d1c01c762ba82cf02d331833"
